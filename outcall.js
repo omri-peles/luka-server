@@ -24,6 +24,7 @@ async function tell(text) {                               // to his screen; to W
 }
 
 export async function callPerson(to, message) {
+  if ((process.env.PHONE_CHANNELS || 'off').toLowerCase() !== 'on') return 'לא התקשרתי: ערוץ הטלפון והוואטסאפ כבוי לבקשת אדוני.';
   message = (message || '').toString().trim();
   if (message.length < 5 || message.length > 500) return 'לא התקשרתי: ההודעה צריכה להיות בין משפט קצר לכמה משפטים.';
   const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN, from = process.env.TWILIO_FROM_NUMBER;

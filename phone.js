@@ -3,7 +3,11 @@
 import twilio from 'twilio';
 import { synthesize } from './voice.js';
 
+// 23.11: the owner switched off Luka's phone and WhatsApp channel to stop the charges. Nothing is dialed and no
+// message is sent while this is off. To bring it back: set PHONE_CHANNELS=on on the server.
+export const phoneOff = () => (process.env.PHONE_CHANNELS || 'off').toLowerCase() !== 'on';
 function client() {
+  if (phoneOff()) return null;
   const sid = process.env.TWILIO_ACCOUNT_SID;
   const token = process.env.TWILIO_AUTH_TOKEN;
   if (!sid || !token) return null;

@@ -54,6 +54,13 @@ function validTwilio(req) {
     `${req.get('x-forwarded-proto') || req.protocol}://${req.get('host')}${req.originalUrl}`];
   return urls.some(u => { try { return twilio.validateRequest(token, sig, u, params); } catch { return false; } });
 }
+// 23.11: phone and WhatsApp channel off at the owner's request. Anything Twilio still delivers is answered with
+// nothing (no reply message, call hung up), so no reply is sent and no speech is generated. PHONE_CHANNELS=on restores it.
+app.use((req, res, next) => {
+  if ((process.env.PHONE_CHANNELS || 'off').toLowerCase() === 'on') return next();
+  if (!/^\/(whatsapp|convo|outcall|incoming-call)(\/|$)/.test(req.path)) return next();
+  res.type('text/xml').send(req.path === '/whatsapp' ? '<Response/>' : '<Response><Hangup/></Response>');
+});
 app.use((req, res, next) => {
   if (!TW_PATHS.test(req.path)) return next();
   const key = req.method + ' ' + req.path.replace(/^\/voice\/.*/, '/voice/:aid');
