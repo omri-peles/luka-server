@@ -965,12 +965,43 @@ function liveEnd(seg, rate){                                       // end of his
   w.timer = setTimeout(()=>{ if(!w.done){ w.done = true; sendSeg(seg, rate); } }, 2500);   // keeps its place in line, so a late text is not given to the next sentence
   live.queue.push(w);
 }
+// Which microphone: the computer's own default first. Left to itself the browser may choose a microphone that
+// gives nothing at all (a laptop's built-in one while the lid is closed), and then she hears silence forever.
+// A microphone that returns pure silence is skipped and the next one is tried.
+let micDead = false;
+async function pickMic(){
+  const base = { echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1 };
+  const open = id => navigator.mediaDevices.getUserMedia({ audio: id ? Object.assign({ deviceId:{ exact:id } }, base) : base });
+  const dead = async (st)=>{                                    // true when 1.5 seconds hold nothing but zeros
+    if(!audioCtx || audioCtx.state !== "running") return false;
+    const an = audioCtx.createAnalyser(); an.fftSize = 2048;
+    const src = audioCtx.createMediaStreamSource(st); src.connect(an);
+    const buf = new Float32Array(2048); let top = 0; const t0 = Date.now();
+    while(Date.now() - t0 < 1500 && top < 1e-6){ an.getFloatTimeDomainData(buf); for(let i=0;i<buf.length;i++){ const v = Math.abs(buf[i]); if(v > top) top = v; } await new Promise(r=>setTimeout(r, 100)); }
+    try{ src.disconnect(); }catch(e){}
+    return top < 1e-6;
+  };
+  let first;
+  try{ first = await open("default"); }catch(e){ first = await open(""); }   // no "default" entry (tablets, phones): whatever the browser gives
+  if(!(await dead(first))) return first;
+  let ids = [];
+  try{ ids = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput" && d.deviceId && d.deviceId !== "default").map(d => d.deviceId); }catch(e){}
+  const used = first.getAudioTracks()[0] && first.getAudioTracks()[0].getSettings().deviceId;
+  for(const id of ids){
+    if(id === used) continue;
+    let st; try{ st = await open(id); }catch(e){ continue; }
+    if(!(await dead(st))){ first.getTracks().forEach(t => t.stop()); return st; }
+    st.getTracks().forEach(t => t.stop());
+  }
+  micDead = true;
+  return first;
+}
 async function startEars(){
   let stream;
-  try{ stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1 } }); }
-  catch(e){ setStatus("אין הרשאת מיקרופון. אשר/י גישה ורענן/י."); return; }
   audioCtx = audioCtx || new (window.AudioContext||window.webkitAudioContext)();
   if(audioCtx.state === "suspended") audioCtx.resume();
+  try{ stream = await pickMic(); }
+  catch(e){ setStatus("אין הרשאת מיקרופון. אשר/י גישה ורענן/י."); return; }
   const rate = audioCtx.sampleRate, src = audioCtx.createMediaStreamSource(stream);
   const proc = audioCtx.createScriptProcessor(2048, 1, 1), mute = audioCtx.createGain(); mute.gain.value = 0;
   src.connect(proc); proc.connect(mute); mute.connect(audioCtx.destination);
@@ -1002,7 +1033,7 @@ async function startEars(){
       }
     }
   };
-  setStatus("מקשיבה…");
+  setStatus(micDead ? "המיקרופון לא מעביר קול. בדוק איזה מיקרופון מחובר." : "מקשיבה…");
 }
 function stopRecog(){ try{ recog && recog.stop(); }catch(e){} running=false; }
 
