@@ -859,7 +859,9 @@ const EARS = (()=>{
   try{ const q = new URLSearchParams(location.search).get("ears"); if(ok(q)) localStorage.setItem("ears", q); }catch(e){}
   const saved = localStorage.getItem("ears"); if(ok(saved)) return saved;
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  return (!SR || /Android/i.test(navigator.userAgent)) ? "live" : "browser";
+  // Any touch device (tablet, phone) uses her own ears: the browser's built-in recognition on tablets hands over one word at a time.
+  // A tablet often presents itself as a desktop computer, so the touch screen is what tells them apart.
+  return (!SR || /Android|iPad|iPhone/i.test(navigator.userAgent) || (navigator.maxTouchPoints || 0) > 1) ? "live" : "browser";
 })();
 let earsDrop = false, earsBusy = 0;
 function wavFrom(chunks, rate){
