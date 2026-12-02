@@ -315,7 +315,7 @@
     <p>העוזרת האישית שלך. הזן את המפתחות פעם אחת — הם נשמרים במכשיר בלבד.</p>
     <input id="xiKey" type="password" placeholder="ElevenLabs API Key (קול דנית)" autocomplete="off">
     <input id="brainKey" type="password" placeholder="Anthropic (Claude) API Key (המוח)" autocomplete="off">
-    <input id="pairCode" class="hidden" type="text" inputmode="numeric" maxlength="6" placeholder="קוד בן 6 ספרות שנשלח לטלפון" autocomplete="one-time-code">
+    <input id="pairCode" class="hidden" type="text" inputmode="numeric" maxlength="6" placeholder="קוד החיבור בן 6 הספרות" autocomplete="one-time-code">
     <button id="startBtn">הפעל את לוקה</button>
     <div id="err"></div>
     <p style="opacity:.45;font-size:13px">אמרי "היי לוקה" ואז את השאלה, או הקש על הכפתור.</p>
@@ -888,9 +888,23 @@ function heardText(text, seg){
   }
   if(hit){
     const after = afterWake(text);
-    if(after && after.length >= 2){ disarm(); handle(after); }
+    if(after && after.length >= 2){ arm(9000); queueSay(after, false); }
     else { arm(9000); mode("listening"); setStatus("כן אדוני?"); }
-  } else if((armed || seg.armed) && text.length >= 2){ disarm(); handle(text, true); }
+  } else if((armed || seg.armed) && text.length >= 2){ queueSay(text, true); }
+}
+// One sentence often arrives in pieces (a breath, a pause to think). The pieces are joined and sent to her once,
+// only after he has really stopped: nothing is sent while he is still talking, so she no longer answers half a sentence.
+let sayBuf = "", sayFollow = true, sayTimer = 0, segOn = false;
+function queueSay(text, follow){
+  sayBuf = sayBuf ? sayBuf + " " + text : text; if(!follow) sayFollow = false;
+  if(armed) arm(9000);
+  clearTimeout(sayTimer);
+  const go = ()=>{
+    if(segOn || earsBusy > 0 || live.queue.length){ sayTimer = setTimeout(go, 250); return; }   // still talking, or words still on their way
+    const t = sayBuf, f = sayFollow; sayBuf = ""; sayFollow = true;
+    disarm(); if(f) handle(t, true); else handle(t);
+  };
+  sayTimer = setTimeout(go, 600);
 }
 async function sendSeg(seg, rate){
   if(earsBusy >= 3) return;                                    // never pile up
@@ -1009,7 +1023,8 @@ async function startEars(){
   proc.onaudioprocess = (e)=>{
     const x = e.inputBuffer.getChannelData(0), ms = x.length / rate * 1000;
     let s = 0; for(let i=0;i<x.length;i++) s += x[i] * x[i];
-    const rms = Math.sqrt(s / x.length), loud = rms > Math.max(0.012, noise * 3.2);
+    const rms = Math.sqrt(s / x.length), loud = rms > Math.max(0.012, noise * 3.2), keep = rms > Math.max(0.007, noise * 1.8);   // softer sounds keep a sentence going once it began
+    segOn = !!seg;
     if(earsDrop){ earsDrop = false; seg = null; pre = []; preMs = 0; voiced = 0; }   // she just finished: forget what was heard
     if(!seg){
       if(!loud) noise = noise * 0.95 + rms * 0.05;
@@ -1025,8 +1040,8 @@ async function startEars(){
       seg.chunks.push(new Float32Array(x)); seg.ms += ms;
       if(seg.live && !livePush(x, rate)) seg.live = false;
       if(speaking) seg.overHer = true;
-      if(loud){ quiet = 0; seg.speech += ms; } else quiet += ms;
-      if(quiet >= (seg.live ? 500 : 650) || seg.ms >= (seg.overHer ? 5000 : 14000)){
+      if(keep){ quiet = 0; if(loud) seg.speech += ms; } else quiet += ms;
+      if(quiet >= (seg.live ? 850 : 950) || seg.ms >= (seg.overHer ? 5000 : 14000)){
         const done = seg; seg = null; voiced = 0;
         if(done.speech >= 250){ if(EARS === "live") liveEnd(done, rate); else sendSeg(done, rate); }
 
@@ -1102,7 +1117,9 @@ async function begin(){
       const r = await fetch(SERVER + "/pair/request", { method:"POST" });
       if(!r.ok && r.status !== 429){ $("err").textContent = "לא הצלחתי לשלוח קוד. נסה שוב בעוד דקה."; return; }
       pairing = true; $("pairCode").classList.remove("hidden"); $("pairCode").focus();
-      $("err").textContent = "שלחתי קוד בן 6 ספרות לטלפון שלך. הזן אותו ולחץ שוב על הכפתור.";
+      let ch = ""; try{ ch = (await r.json()).channel || ""; }catch(e){}
+      $("err").textContent = ch === "screen" ? "לוקה במחשב תקריא עכשיו קוד בן 6 ספרות (תוך חצי דקה, כשהיא פתוחה שם). הזן אותו ולחץ שוב על הכפתור."
+        : "שלחתי קוד בן 6 ספרות לטלפון שלך. הזן אותו ולחץ שוב על הכפתור.";
       return;
     }
     const r = await fetch(SERVER + "/pair/confirm", { method:"POST",
