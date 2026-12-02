@@ -91,7 +91,14 @@ app.post('/pair/request', async (_req, res) => {
   let r = await whatsappOwner(text);
   let channel = 'whatsapp';
   if (!r.ok) { r = await smsOwner(text); channel = 'sms'; }
-  if (!r.ok) return res.status(502).json({ error: 'send-failed' });
+  if (!r.ok) {
+    // No phone channel any more (closed 23.11): the code goes to a screen that is already paired (the computer),
+    // where she reads it aloud. It waits there until that screen is open.
+    const s = load();
+    s.updates = [...(s.updates || []), { text: 'קוד החיבור למכשיר חדש: ' + pair.code.split('').join(', ') + '. שוב: ' + pair.code.split('').join(', ') + '.' }];
+    save();
+    return res.json({ ok: true, channel: 'screen' });
+  }
   res.json({ ok: true, channel });
 });
 app.post('/pair/confirm', (req, res) => {
