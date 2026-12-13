@@ -12,7 +12,30 @@ const heard = [];
 // Main ears now: OpenAI gpt-4o-mini-transcribe, Hebrew, from a WAV recording (same as "רוני").
 // The key lives only in Railway (OPENAI_API_KEY). STT_ENGINE=eleven in Railway goes back to ElevenLabs Scribe.
 const OPENAI = () => (process.env.OPENAI_API_KEY || '').trim();
-export const sttEngine = () => (OPENAI() && (process.env.STT_ENGINE || 'openai').toLowerCase() !== 'eleven') ? 'openai' : 'eleven';
+// Order: OpenAI (when OPENAI_API_KEY is set) → Google Speech-to-Text (the Google key already in Railway) → ElevenLabs.
+// STT_ENGINE=eleven / google / openai in Railway forces one.
+const GKEY = () => (process.env.GOOGLE_STT_KEY || process.env.GOOGLE_TTS_KEY || process.env.GOOGLE_MAPS_KEY || '').trim();
+export const sttEngine = () => {
+  const want = (process.env.STT_ENGINE || '').toLowerCase();
+  if (want === 'eleven') return 'eleven';
+  if (want === 'google' && GKEY()) return 'google';
+  if (OPENAI()) return 'openai';
+  if (GKEY()) return 'google';
+  return 'eleven';
+};
+
+async function transcribeGoogle(buf) {
+  const body = {
+    config: { encoding: 'LINEAR16', sampleRateHertz: 16000, languageCode: 'he-IL', enableAutomaticPunctuation: true,
+      speechContexts: [{ phrases: ['לוקה', 'היי לוקה'], boost: 15 }] },
+    audio: { content: Buffer.from(buf).toString('base64') }
+  };
+  const r = await fetch('https://speech.googleapis.com/v1/speech:recognize?key=' + encodeURIComponent(GKEY()), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error('google stt HTTP ' + r.status + ' ' + (await r.text()).replace(/AIza[0-9A-Za-z_-]{20,}/g, 'AIza…').slice(0, 300));
+  const j = await r.json();
+  return (j.results || []).map(x => (x.alternatives && x.alternatives[0] && x.alternatives[0].transcript) || '').join(' ').replace(/\s+/g, ' ').trim();
+}
 
 async function transcribeOpenAI(buf, type) {
   const fd = new FormData();
@@ -27,11 +50,25 @@ async function transcribeOpenAI(buf, type) {
 }
 
 async function transcribe(buf, type) {
-  if (sttEngine() === 'openai') {
+  const eng = sttEngine();
+  if (eng === 'openai') {
     try { return await transcribeOpenAI(buf, type); }
+    catch (e) { console.error(e.message, '— falling back'); if (!GKEY() && !KEY()) throw e; }
+  }
+  if ((eng === 'openai' || eng === 'google') && GKEY() && /wav/i.test(type || 'audio/wav')) {
+    try { return await transcribeGoogle(buf); }
     catch (e) { console.error(e.message, '— falling back to ElevenLabs'); if (!KEY()) throw e; }
   }
   return transcribeEleven(buf, type);
+}
+
+// Owner diagnostics: one second of silence through Google, to see whether its ears answer (no key is shown).
+export async function checkGoogleEars() {
+  if (!GKEY()) return { ok: false, error: 'no key' };
+  const n = 16000, b = Buffer.alloc(44 + n * 2);
+  b.write('RIFF', 0); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(16000, 24); b.writeUInt32LE(32000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+  try { const t = await transcribeGoogle(b); return { ok: true, engine: sttEngine(), text: t }; } catch (e) { return { ok: false, engine: sttEngine(), error: e.message }; }
 }
 
 async function transcribeEleven(buf, type) {
@@ -95,6 +132,7 @@ export function mountEars(app, authOk) {
     if (!authOk(req)) return res.status(401).json({ error: 'bad token' });
     res.json({ engine: sttEngine() });
   });
+  app.get('/stt/check', async (_req, res) => res.json(await checkGoogleEars()));
   app.get('/stt/usage', (req, res) => {
     if (!authOk(req)) return res.status(401).json({ error: 'bad token' });
     res.json({ engine: sttEngine(), day, minutesToday: Math.round(usedSec / 6) / 10, capMinutes: DAILY_MIN(), keyterms: useKeyterms, liveTokens: tokens, heard });

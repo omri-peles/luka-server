@@ -888,7 +888,7 @@ async function chooseEars(){
   if(EARS) return EARS;
   let engine = "";
   try{ const r = await fetch(SERVER + "/stt/engine", { headers:{ "x-luka-token": localStorage.getItem("luka_token") || "" } }); if(r.ok) engine = (await r.json()).engine || ""; }catch(e){}
-  if(engine === "openai") return (EARS = "server");
+  if(engine === "openai" || engine === "google") return (EARS = "server");
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   return (EARS = (!SR || /Android/i.test(navigator.userAgent)) ? "live" : "browser");
 }
