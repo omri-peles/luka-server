@@ -468,13 +468,36 @@ const MOUTH = document.getElementById("mouth");
 function setFace(on){ try{ localStorage.setItem("luka_face", on ? "1" : "0"); }catch(e){} document.documentElement.classList.toggle("face", !!on); }
 function stopViz(){ window.__amp = 0; window.__spec = null; if(MOUTH) MOUTH.setAttribute("ry", "1.6"); cancelAnimationFrame(levelRAF); LVL.setAttribute("stroke-dashoffset", String(LVL_LEN)); CORE.style.transform=""; }
 
+// Sentence by sentence: every sentence's audio is requested at once and they play in order,
+// so she starts talking as soon as the first sentence is ready.
+function sentences(t){
+  const parts = String(t || "").replace(/\s+/g, " ").split(/(?<=[.?!…])\s+/);   // "3.5" stays whole
+  const out = [];
+  for(const p of parts.map(x => x.trim()).filter(Boolean)){
+    if(out.length && (p.length < 4 || !/[\p{L}\p{N}]/u.test(p))) out[out.length - 1] += " " + p; else out.push(p);
+  }
+  return out;
+}
 async function speak(text){
   const my = turn;
-  const buf = await ttsBuf(text);
-  if(my !== turn) return;                                   // interrupted while the audio was being made
+  const parts = sentences(text); if(!parts.length) return;
+  const bufs = parts.map(p => ttsBuf(p));
   spoken.clear(); noteSpoken(text);
-  if(!buf) throw new Error("tts failed");
-  await playAudio(buf);
+  let started = false, any = false;
+  try{
+    for(const p of bufs){
+      const buf = await p;
+      if(my !== turn) return;                               // interrupted while the audio was being made
+      if(!buf) continue;
+      any = true;
+      if(!started){ started = true; speaking = true; mode("speaking"); setStatus("מדברת…"); ensureRecog(); }
+      await playClip(buf);
+      if(my !== turn) return;
+    }
+  }finally{
+    if(started && my === turn){ stopViz(); speaking = false; spokeUntil = Date.now() + 500; curAudio = null; mode(""); setStatus("מקשיבה…"); flushRecog(); arm(10000); }
+  }
+  if(!any) throw new Error("tts failed");
 }
 function playAudio(buf){
   return new Promise((resolve)=>{
@@ -504,15 +527,14 @@ function playAudio(buf){
 
 // ---------- Handle a heard question ----------
 async function ttsBuf(text){
-  if(!xiKey){                                   // no key in this browser: the server speaks for her
-    try{
-      const r = await fetch(SERVER + "/tts", { method:"POST",
-        headers:{ "content-type":"application/json", "x-luka-token": localStorage.getItem("luka_token") || "" },
-        body: JSON.stringify({ text }) });
-      if(r.ok) return await r.arrayBuffer();
-    }catch(e){}
-    return null;
-  }
+  // Always the server: it holds the Google voice key (like "רוני") and falls back to ElevenLabs by itself.
+  try{
+    const r = await fetch(SERVER + "/tts", { method:"POST",
+      headers:{ "content-type":"application/json", "x-luka-token": localStorage.getItem("luka_token") || "" },
+      body: JSON.stringify({ text }) });
+    if(r.ok){ const b = await r.arrayBuffer(); if(b && b.byteLength > 200) return b; }
+  }catch(e){}
+  if(!xiKey || localStorage.getItem("luka_token")) return null;   // the old direct way only for a page never linked to the server
   for (const model of TTS_MODELS){
     try{
       const r = await fetch("https://api.elevenlabs.io/v1/text-to-speech/"+VOICE_ID+"?output_format=mp3_44100_128",{
@@ -854,13 +876,22 @@ function flushRecog(){ clearTimeout(earlyTimer); earsDrop = true; try{ recog && 
 // ---------- Her own ears (used on the tablet): record speech, transcribe it on the server ----------
 // Chosen automatically on Android or when the browser has no speech recognition.
 // Force with /luka?ears=server , go back with /luka?ears=browser .
-const EARS = (()=>{
+// Since the switch to OpenAI ears (like "רוני"), the server says which ears to use (/stt/engine):
+// 'openai' = record WAV and transcribe on the server, on the tablet AND the computer.
+let EARS = (()=>{
   const ok = v => v === "live" || v === "server" || v === "browser";
+  try{ if(!localStorage.getItem("ears_v2")){ localStorage.removeItem("ears"); localStorage.setItem("ears_v2", "1"); } }catch(e){}   // forget the old choice once
   try{ const q = new URLSearchParams(location.search).get("ears"); if(ok(q)) localStorage.setItem("ears", q); }catch(e){}
-  const saved = localStorage.getItem("ears"); if(ok(saved)) return saved;
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  return (!SR || /Android/i.test(navigator.userAgent)) ? "live" : "browser";
+  const saved = localStorage.getItem("ears"); return ok(saved) ? saved : "";
 })();
+async function chooseEars(){
+  if(EARS) return EARS;
+  let engine = "";
+  try{ const r = await fetch(SERVER + "/stt/engine", { headers:{ "x-luka-token": localStorage.getItem("luka_token") || "" } }); if(r.ok) engine = (await r.json()).engine || ""; }catch(e){}
+  if(engine === "openai") return (EARS = "server");
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  return (EARS = (!SR || /Android/i.test(navigator.userAgent)) ? "live" : "browser");
+}
 let earsDrop = false, earsBusy = 0;
 function wavFrom(chunks, rate){
   let n = 0; for(const c of chunks) n += c.length;
@@ -1083,10 +1114,13 @@ async function checkVersion(){
     if(j.v && j.v !== myVersion && !toldUpdate){ toldUpdate = true; showCard({ kind:"update" }); }
   }catch(e){}
 }
-function showHud(){
+async function showHud(){
   checkVersion(); setInterval(checkVersion, 120000);
   setInterval(pollUpdates, 20000);
   $("setup").classList.add("hidden");
+  // Unlock audio now, still inside the tap, before anything is awaited.
+  try{ audioCtx = audioCtx || new (window.AudioContext||window.webkitAudioContext)(); if(audioCtx.state==="suspended") audioCtx.resume(); }catch(e){}
+  await chooseEars();
   if(EARS === "live" || EARS === "server"){ if(EARS === "live") liveOpen(); startEars(); } else { recog = buildRecog(); ensureRecog(); }
   setStatus("מקשיבה…");
   // No spoken greeting: she waits silently for her name. Unlock audio now (inside the tap).

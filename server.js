@@ -187,6 +187,16 @@ app.post('/tts', async (req, res) => {
   if (!authOk(req)) return res.status(401).json({ error: 'bad token' });
   const text = (req.body?.text || '').toString().trim().slice(0, 700);
   if (!text) return res.status(400).json({ error: 'empty' });
+  // Google TTS (like "רוני") when its key is set; TTS_ENGINE=eleven in Railway goes back to ElevenLabs.
+  try {
+    const g = await import('./gvoice.js');
+    if (g.googleReady() && (process.env.TTS_ENGINE || 'google').toLowerCase() !== 'eleven') {
+      const mp3 = await g.googleSpeak(text);
+      if (!mp3) return res.status(204).end();                 // nothing speakable (only punctuation)
+      res.set('Cache-Control', 'no-store');
+      return res.type('audio/mpeg').send(mp3);
+    }
+  } catch (e) { console.error('tts google', e.message); }      // Google failed: ElevenLabs below, so she is never mute
   try {
     const id = await synthesize(text);
     const p = id && audioPath(id);

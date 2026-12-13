@@ -9,7 +9,32 @@ const DAILY_MIN = () => Number(process.env.STT_DAILY_MIN || 240);     // safety 
 let day = '', usedSec = 0, tokens = 0, useKeyterms = true;
 const heard = [];
 
+// Main ears now: OpenAI gpt-4o-mini-transcribe, Hebrew, from a WAV recording (same as "רוני").
+// The key lives only in Railway (OPENAI_API_KEY). STT_ENGINE=eleven in Railway goes back to ElevenLabs Scribe.
+const OPENAI = () => (process.env.OPENAI_API_KEY || '').trim();
+export const sttEngine = () => (OPENAI() && (process.env.STT_ENGINE || 'openai').toLowerCase() !== 'eleven') ? 'openai' : 'eleven';
+
+async function transcribeOpenAI(buf, type) {
+  const fd = new FormData();
+  fd.append('model', 'gpt-4o-mini-transcribe');
+  fd.append('language', 'he');
+  fd.append('response_format', 'json');
+  fd.append('file', new Blob([buf], { type: type && /wav/i.test(type) ? type : 'audio/wav' }), 'speech.wav');
+  const r = await fetch('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: 'Bearer ' + OPENAI() }, body: fd });
+  if (!r.ok) throw new Error('openai stt HTTP ' + r.status + ' ' + (await r.text()).slice(0, 160));
+  const j = await r.json();
+  return (j.text || '').replace(/\s+/g, ' ').trim();
+}
+
 async function transcribe(buf, type) {
+  if (sttEngine() === 'openai') {
+    try { return await transcribeOpenAI(buf, type); }
+    catch (e) { console.error(e.message, '— falling back to ElevenLabs'); if (!KEY()) throw e; }
+  }
+  return transcribeEleven(buf, type);
+}
+
+async function transcribeEleven(buf, type) {
   const call = async (withTerms) => {
     const fd = new FormData();
     fd.append('model_id', 'scribe_v2');
@@ -65,8 +90,13 @@ export function mountEars(app, authOk) {
     if (heard.length > 40) heard.shift();
     res.json({ ok: true });
   });
+  // Which ears the page should use: 'openai' = record WAV and post to /stt; 'eleven' = the old live line.
+  app.get('/stt/engine', (req, res) => {
+    if (!authOk(req)) return res.status(401).json({ error: 'bad token' });
+    res.json({ engine: sttEngine() });
+  });
   app.get('/stt/usage', (req, res) => {
     if (!authOk(req)) return res.status(401).json({ error: 'bad token' });
-    res.json({ day, minutesToday: Math.round(usedSec / 6) / 10, capMinutes: DAILY_MIN(), keyterms: useKeyterms, liveTokens: tokens, heard });
+    res.json({ engine: sttEngine(), day, minutesToday: Math.round(usedSec / 6) / 10, capMinutes: DAILY_MIN(), keyterms: useKeyterms, liveTokens: tokens, heard });
   });
 }
