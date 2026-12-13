@@ -70,7 +70,9 @@ export async function checkGoogle() {
     try { await callWith(keyOf(src), 'בדיקה', MAIN); out.push({ source: src, set: true, ok: true }); }
     catch (e) { out.push({ source: src, set: true, ok: false, error: e.message }); }
   }
-  return { voice: VOICE(), using: goodSource, results: out };
+  let voiceOk = null;
+  if (VOICE() !== MAIN) { try { await call('בדיקה', VOICE()); voiceOk = true; } catch (e) { voiceOk = e.message; } }
+  return { voice: VOICE(), voiceOk, using: goodSource, results: out };
 }
 
 // Returns an MP3 Buffer, or throws. If the optional voice fails, the main voice is tried.
